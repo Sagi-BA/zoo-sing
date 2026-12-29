@@ -386,7 +386,7 @@ def page():
         edition='local' if LOCAL else 'public',contact=licensed.report_address(public),expired=my_vault().deleted,
         minutes=max(1,round(TTL/60)),
         warning=t('לא ניתן לקרוא כרגע: ','Currently unavailable: ')+', '.join(failed) if failed else '',
-        share=dict(url=os.getenv('ZOO_PUBLIC_URL',''),text=t('גם לכם יש חיה ששרה?','Make your own singing animal')),
+        share=dict(url=os.getenv('ZOO_PUBLIC_URL','' if LOCAL else 'https://zoo-sing.streamlit.app/'),text=t('גם לכם יש חיה ששרה?','Make your own singing animal')),
         fonts=(static/'fonts/fonts.css').read_text('utf8').replace('BASE','app/static/fonts/'),
         legal=t('הנפשה לפי הצליל והקצב · לשימוש אישי ומחקרי לא מסחרי','Sound-driven animation · Personal and non-commercial research use'),
         privacy=t(f'השתמשו רק בתוכן שמותר לכם לשתף. הקבצים והסרטונים נמחקים מהשרת תוך כ-{max(1,round(TTL/60))} דקות.',
