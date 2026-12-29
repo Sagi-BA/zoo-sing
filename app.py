@@ -69,6 +69,8 @@ LOCAL=os.getenv('ZOO_EDITION')=='local'
 library=ROOT/'.model/library'
 public=ROOT/'licensed'
 TTL=int(os.getenv('ZOO_TTL','600'))     # seconds a visitor's own files stay in the server's memory
+SITE='https://zoo-sing.streamlit.app/'
+ANALYTICS=os.getenv('ZOO_GA','' if LOCAL else 'G-XSH19K5LBZ')     # empty: no counting of visits
 CONSENT='consent~'                       # the screen marks a file whose sender confirmed the right to use it
 static=ROOT/'static'     # served as app/static/ (see .streamlit/config.toml)
 UI=ROOT/'ui'
@@ -407,6 +409,7 @@ def page():
             os.replace(part,wanted['saved'])
         own()['result']=result_of(base,wanted['text'])
         keep_personal()
+        st.session_state.made=stamp()
 
     def make(job):
         """Checks what the screen asked for, then takes a place in the queue unless the video is already there."""
@@ -528,9 +531,9 @@ def page():
         select=st.session_state.get('select'),error=st.session_state.get('error'),result=result,late=st.session_state.get('late'),
         making=bool(own().get('job')),greeting=bool(greeting_now),frame=own().get('frame'),greetSide=greeting.SIDE,
         edition='local' if LOCAL else 'public',contact=licensed.report_address(public),expired=my_vault().deleted,
-        minutes=max(1,round(TTL/60)),
+        minutes=max(1,round(TTL/60)),analytics=bool(ANALYTICS),
         warning=t('לא ניתן לקרוא כרגע: ','Currently unavailable: ')+', '.join(failed) if failed else '',
-        share=dict(url=os.getenv('ZOO_PUBLIC_URL','' if LOCAL else 'https://zoo-sing.streamlit.app/'),text=t('גם לכם יש חיה ששרה?','Make your own singing animal')),
+        share=dict(url=os.getenv('ZOO_PUBLIC_URL','' if LOCAL else SITE),text=t('גם לכם יש חיה ששרה?','Make your own singing animal')),
         fonts=(static/'fonts/fonts.css').read_text('utf8').replace('BASE','app/static/fonts/'),
         legal=t('הנפשה לפי הצליל והקצב · לשימוש אישי ומחקרי לא מסחרי','Sound-driven animation · Personal and non-commercial research use'),
         privacy=t(f'השתמשו רק בתוכן שמותר לכם לשתף. הקבצים והסרטונים נמחקים מהשרת תוך כ-{max(1,round(TTL/60))} דקות.',
@@ -541,6 +544,9 @@ def page():
         for widget,types in (('photo',PHOTO_TYPES),('audio',AUDIO_TYPES),('voice',AUDIO_TYPES),('drop',PHOTO_TYPES+AUDIO_TYPES)):
             with st.container(key=f'pick_{widget}'):
                 st.file_uploader(widget,type=types,key=f'{widget}_{st.session_state.get("uploads",0)}',on_change=receive,args=(widget,))
+        if ANALYTICS:      # kept with the hidden widgets, so that it takes no room on the screen
+            st.components.v2.component('zoo_analytics',html='<span></span>',js=(UI/'analytics.js').read_text('utf8'))(
+                key='analytics',data=dict(id=ANALYTICS,page=SITE,made=st.session_state.get('made')))
     watch()
 
     if result and result['confetti']:

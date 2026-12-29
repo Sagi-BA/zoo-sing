@@ -297,6 +297,7 @@ function build(root, first) {
       'אין להשתמש באתר לפגיעה באדם, להתחזות או לתוכן פוגעני.',
       `הקבצים והסרטונים נמחקים מהשרת תוך כ-${data.minutes} דקות.`,
       'האתר מיועד לשימוש אישי ולא מסחרי, וניתן כמות שהוא.',
+      data.analytics ? 'האתר משתמש ב-Google Analytics כדי לספור כניסות ויצירות. לשם כך Google שומרת עוגיות בדפדפן ומקבלת נתוני גלישה. שמות קבצים, הקלטות וטקסט הברכה לא נשלחים.' : '',
       data.contact ? `לדיווח על הפרת זכויות או תוכן פוגעני: ${data.contact}` : '',
     ].filter(Boolean).map(text => element('p', 'message', text));
     if (pending) lines.push(button('wide', 'חזרה להעלאה', () => show('consent', opener)));
