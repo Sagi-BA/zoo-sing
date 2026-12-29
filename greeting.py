@@ -3,7 +3,7 @@ laid over a finished video. The text itself never reaches the server."""
 import base64,binascii,io,subprocess,tempfile
 from pathlib import Path
 import cv2,numpy as np
-from PIL import Image
+from PIL import Image,ImageDraw,ImageFont
 from effects import Effects
 from lite_render import FPS,SIZE,Lights,Puppet
 
@@ -53,6 +53,21 @@ def picture(data_url,side=SIDE):
     except (binascii.Error,OSError,SyntaxError,Image.DecompressionBombError) as err:
         raise ValueError('Bad greeting') from err
     return clean.getvalue()
+
+def with_credit(png,text,side=SIDE):
+    """One picture holding the greeting, if any, and a small credit line in the top corner."""
+    layer=Image.open(io.BytesIO(png)).convert('RGBA') if png else Image.new('RGBA',(side,side))
+    credit=Image.new('RGBA',(side,side))
+    draw=ImageDraw.Draw(credit)
+    size=side//40
+    while size>8 and draw.textlength(text,font=ImageFont.load_default(size=size))>side*.94:size-=1
+    font=ImageFont.load_default(size=size)
+    box=draw.textbbox((12,8),text,font=font)
+    draw.rounded_rectangle((box[0]-6,box[1]-4,box[2]+6,box[3]+4),6,fill=(0,0,0,150))
+    draw.text((12,8),text,font=font,fill=(255,255,255,235))
+    result=io.BytesIO()
+    Image.alpha_composite(layer,credit).save(result,'PNG')
+    return result.getvalue()
 
 def overlay(video,png,side=SIDE):
     """Lays the picture over every frame of the video. The sound is copied as it is."""

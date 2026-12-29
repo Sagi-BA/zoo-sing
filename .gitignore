@@ -5,3 +5,4 @@ __pycache__/
 
 *.tmp
 static/songs/
+static/licensed/

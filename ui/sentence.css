@@ -110,6 +110,18 @@ h1{margin:0;font:700 22px/1.2 'Zoo Rubik',Arial,sans-serif;color:var(--ink);lett
 .sheet[data-kind=song] .chip{justify-content:flex-start;text-align:start;font-size:15px}
 .legal{flex:0 0 auto;margin:0;font-size:13px;line-height:1.4;text-align:center;color:#d9d5f5}
 .legal:empty{display:none}
+.link{min-height:44px;padding:0 6px;border:0;background:none;color:inherit;font:inherit;font-size:13px;text-decoration:underline}
+.options .link{width:100%}
+.agree{width:100%;min-height:48px;display:flex;align-items:center;gap:12px;font-size:16px;cursor:pointer}
+.agree input{width:26px;height:26px;flex:0 0 auto;accent-color:#ffc93c}
+.sheet[data-kind=terms] .message{font-size:15px}
+.sheet[data-kind=terms]{max-height:90%}
+.sheet[data-kind=song] .chip.first{grid-column:1/-1;justify-content:center;background:#ffc93c;border-color:#ffc93c;color:var(--ink);font-size:18px;font-weight:700}
+.credit{margin:0;font-size:13px;text-align:center}
+.credit:empty{display:none}
+.group{grid-column:1/-1;margin:2px 0 -2px;padding:0;font:700 15px/1.6 'Zoo Rubik',Arial,sans-serif;color:#d9d5f5;align-self:end}
+.sheet[data-kind=song] .options{grid-auto-rows:minmax(min-content,auto)}
+.sheet[data-kind=song] .options .chip{height:60px}
 
 .result{position:absolute;inset:0;z-index:2;display:flex;justify-content:center;background:var(--ground);overflow-y:auto}
 .result .column{height:auto;min-height:100%;gap:10px}

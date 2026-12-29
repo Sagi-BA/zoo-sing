@@ -28,6 +28,7 @@ const COLOURS = ['#69edc1', '#ff5a78', '#ffc846', '#50aaff', '#ff6ec8'];
 const screens = new WeakMap();
 
 const PHOTO = ['jpg', 'jpeg', 'png', 'webp'];
+const LATE = 'הזמן לעריכה עבר. אפשר ליצור סרטון חדש.';
 const AUDIO = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'webm', 'opus', 'mpeg'];
 const LIMIT = 30 * 1024 * 1024;       // the same as server.maxUploadSize
 
@@ -49,6 +50,7 @@ function build(root, first) {
   const state = window.zooSentence ||= { animal: 0, song: null, fx: [], muted: true, heard: false, seen: {} };
   let waiting = false, recording = null, result = null, api;
   const resultBox = $('.result'), video = $('.result video'), note = $('.note'), share = $('.share'), download = $('.download');
+  let pending = null;                 // the upload waiting for its sender to confirm the right to use it
   let data = first, open = null, opener = null, toastTimer = 0, alive = true, editedFrom = null;
   const videos = new Map();           // loops of the chosen animal and its two neighbours
 
@@ -74,8 +76,9 @@ function build(root, first) {
     app.style.setProperty('--ground', s ? ground(s) : GROUNDS[0]);
     word('animal', a.name, `החלפת חיה, כעת ${a.name}`);
     $('.verb').textContent = a.female ? 'שרה את' : 'שר את';
-    const title = s ? s.title : 'בחרו שיר';
-    word('song', title, `החלפת שיר, כעת ${title}`);
+    // With nothing to sing yet, the sentence itself invites a recording.
+    const title = s ? s.title : 'ההקלטה שלך';
+    word('song', title, s ? `החלפת שיר, כעת ${title}` : 'בחירת שיר: הקליטו או העלו');
     const effects = fx.length === 0 ? 'בלי אפקטים' : fx.length === 1 ? fx[0].name : `${fx.length} אפקטים`;
     word('fx', effects, `החלפת אפקטים, כעת ${fx.map(e => e.name).join(', ') || 'בלי אפקטים'}`);
     windowBox.setAttribute('aria-label', `${a.name}. החליקו או השתמשו בחצים להחלפת חיה`);
@@ -138,6 +141,7 @@ function build(root, first) {
     if (s && audio.dataset.src !== s.url) { audio.dataset.src = s.url; audio.src = s.url; }
     const on = !state.muted;
     app.toggleAttribute('data-sound', on);
+    sound.hidden = !s;                  // nothing to play, no button
     sound.innerHTML = svg(on ? 'soundOn' : 'soundOff', 24);
     sound.setAttribute('aria-pressed', on);
     sound.setAttribute('aria-label', on ? 'השתקת הצליל' : 'הפעלת הצליל');
@@ -174,32 +178,52 @@ function build(root, first) {
     return node;
   };
 
-  const TITLES = { animal: 'מי שר?', song: 'איזה שיר?', fx: 'אילו אפקטים?', record: 'הקלטה', pet: 'איפה הפה?', error: 'משהו השתבש' };
+  const TITLES = { animal: 'מי שר?', song: 'איזה שיר?', fx: 'אילו אפקטים?', record: 'הקלטה', pet: 'איפה הפה?', error: 'משהו השתבש',
+    consent: 'לפני שמעלים', terms: 'תנאי שימוש' };
+  // Sheets that hold their own state, or only offer a way back.
+  const KEPT = ['record', 'pet', 'consent'];
   function renderSheet() {
-    // These two hold their own state, so a redraw would lose it.
-    if ((open === 'record' || open === 'pet') && sheet.dataset.kind === open) return;
+    // These hold their own state, so a redraw would lose it.
+    if (KEPT.includes(open) && sheet.dataset.kind === open) return;
     sheet.dataset.kind = open;
     const list = $('.options'), scroll = list.scrollTop, active = root.getRootNode().activeElement, focused = list.contains(active) && active.dataset.key;
     $('#sheet-title').textContent = TITLES[open];
-    $('.done').textContent = open === 'record' || open === 'pet' || open === 'error' ? 'ביטול' : 'סיימתי';
-    $('.legal').textContent = open === 'song' ? `${data.privacy} ${data.legal}` : open === 'pet' || open === 'record' ? data.privacy : '';
+    $('.done').textContent = KEPT.includes(open) || open === 'error' ? 'ביטול' : open === 'terms' ? 'סגירה' : 'סיימתי';
+    const legal = $('.legal');
+    legal.textContent = open === 'song' ? `${data.privacy} ${data.legal}` : open === 'pet' || open === 'record' ? data.privacy : '';
+    if (open === 'song') {
+      const credit = song()?.credit;
+      if (credit) legal.prepend(`מנגינה: ${credit} · `);
+      legal.append(' ', link('תנאי שימוש ודיווח', () => show('terms', opener)));
+    }
     const items = [];
     if (open === 'animal') {
       if (data.pet) {
         items.push(chip('own', 'camera', data.pet.name, state.animal === -1, () => go(-1), data.pet.poster));
         items.push(chip('edit', 'camera', 'עריכת התמונה', null, () => show('pet', opener)));
       } else {
-        items.push(chip('mine', 'camera', 'החיה שלי', null, () => data.mark ? show('pet', opener) : pick('photo')));
+        items.push(chip('mine', 'camera', 'החיה שלי', null, () => data.mark ? show('pet', opener) : ask('photo')));
       }
       data.animals.forEach((a, i) => items.push(chip(a.name, 'paw', a.name, state.animal === i, () => go(i), a.thumb)));
     } else if (open === 'song') {
-      items.push(chip('record', 'mic', 'הקלטה', null, () => show('record', opener)), chip('upload', 'upload', 'העלאה', null, () => pick('audio')));
-      for (const s of allSongs()) items.push(chip(s.id, s.id === 'mic' ? 'mic' : s.id === 'file' ? 'upload' : 'notes', s.title, s.id === song()?.id, () => { state.song = s.id; render(); }));
+      const record = chip('record', 'mic', 'הקלטה', null, () => show('record', opener));
+      const upload = chip('upload', 'upload', 'העלאה', null, () => ask('audio'));
+      const tune = s => chip(s.id, s.id === 'mic' ? 'mic' : s.id === 'file' ? 'upload' : 'notes', s.title, s.id === song()?.id, () => { state.song = s.id; render(); });
+      // The public site puts the visitor's own voice first, then the licensed songs, then upload.
+      if (data.edition === 'public') {
+        record.classList.add('first');
+        const examples = data.songs.filter(s => s.example), others = allSongs().filter(s => !s.example);
+        items.push(record, ...(examples.length ? [element('h3', 'group', 'לנסות'), ...examples.map(tune)] : []), ...others.map(tune), upload);
+      } else items.push(record, upload, ...allSongs().map(tune));
     } else if (open === 'fx') {
       for (const e of offered()) items.push(chip(e.id, e.id, e.name, state.fx.includes(e.id), () => {
         state.fx = state.fx.includes(e.id) ? state.fx.filter(id => id !== e.id) : [...state.fx, e.id];
         render();
       }));
+    } else if (open === 'consent') {
+      items.push(...consent());
+    } else if (open === 'terms') {
+      items.push(...terms());
     } else if (open === 'record') {
       items.push(...recorder());
     } else if (open === 'pet') {
@@ -215,6 +239,7 @@ function build(root, first) {
 
   function show(kind, from) {
     stopRecording(true);
+    if (kind !== 'consent' && kind !== 'terms') pending = null;
     open = kind; opener = from;
     sheet.hidden = shade.hidden = false;
     sheet.dataset.kind = '';
@@ -227,6 +252,7 @@ function build(root, first) {
     stopRecording(true);
     if (!open) return;
     open = null;
+    pending = null;
     sheet.hidden = shade.hidden = true;
     opener?.focus({ preventScroll: true });
   }
@@ -241,12 +267,47 @@ function build(root, first) {
 
   // Files travel through the hidden Streamlit upload widgets.
   const input = kind => document.querySelector(`.st-key-pick_${kind} input[type=file]`);
-  const pick = kind => input(kind)?.click();
+  const link = (text, go) => { const node = element('button', 'link', text); node.type = 'button'; node.onclick = go; return node; };
+
+  // Nothing is uploaded before its sender confirms the right to use it. The box is never pre-checked.
+  function ask(kind, file) {
+    pending = { kind, file };
+    show('consent', opener || $('[data-sheet=song]'));
+  }
+  function consent() {
+    const { kind, file } = pending;
+    const label = element('label', 'agree'), box = element('input');
+    box.type = 'checkbox';
+    label.append(box, element('span', '', 'יש לי זכות להשתמש בקובץ הזה'));
+    const chooser = element('input');
+    Object.assign(chooser, { type: 'file', hidden: true,
+      accept: (kind === 'photo' ? PHOTO : AUDIO).map(e => `.${e}`).join(',') + (kind === 'photo' ? ',image/jpeg,image/png,image/webp' : ',audio/*') });
+    const hand = chosen => { if (chosen && box.checked) send(kind, chosen); };
+    chooser.onchange = () => hand(chooser.files[0]);
+    const go = button('wide', file ? 'העלאה' : 'בחירת קובץ', () => file ? hand(file) : chooser.click(), 'upload');
+    go.disabled = true;
+    box.onchange = () => go.disabled = !box.checked;
+    const about = element('p', 'message', file ? file.name : kind === 'photo' ? 'תמונה של החיה שלכם' : 'שיר או קטע קול. מקובץ ארוך ניקח את 30 השניות הראשונות.');
+    return [about, label, go, chooser, link('תנאי שימוש ודיווח על הפרה', () => show('terms', opener))];
+  }
+  function terms() {
+    const lines = [
+      'מותר להעלות ולהקליט רק תוכן שיש לכם זכות להשתמש בו: שלכם, או באישור בעל הזכויות.',
+      'האחריות לתוכן ולשיתוף הסרטון היא שלכם.',
+      'אין להשתמש באתר לפגיעה באדם, להתחזות או לתוכן פוגעני.',
+      `הקבצים והסרטונים נמחקים מהשרת תוך כ-${data.minutes} דקות.`,
+      'האתר מיועד לשימוש אישי ולא מסחרי, וניתן כמות שהוא.',
+      data.contact ? `לדיווח על הפרת זכויות או תוכן פוגעני: ${data.contact}` : '',
+    ].filter(Boolean).map(text => element('p', 'message', text));
+    if (pending) lines.push(button('wide', 'חזרה להעלאה', () => show('consent', opener)));
+    return lines;
+  }
   function send(kind, file) {
     const target = input(kind);
     if (!target) return say('ההעלאה עדיין לא מוכנה, נסו שוב');
     const box = new DataTransfer();
-    box.items.add(file);
+    // A chosen or dropped file got here through the confirmation; the name says so to the server.
+    box.items.add(kind === 'voice' ? file : new File([file], `consent~${file.name}`, { type: file.type }));
     target.files = box.files;
     target.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -273,7 +334,12 @@ function build(root, first) {
     app.classList.remove('dragging');
     if (!dragged(e)) return;
     e.preventDefault();
-    if (e.dataTransfer.files[0] && !waiting && !result) send('drop', e.dataTransfer.files[0]);
+    const file = e.dataTransfer.files[0];
+    if (!file || waiting || result) return;
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (![...PHOTO, ...AUDIO].includes(ext)) return say('סוג הקובץ לא נתמך');
+    if (file.size > LIMIT) return say('הקובץ גדול מ-30MB');
+    ask('drop', file);
   });
 
   // Recording: webm in Chrome and Firefox, mp4 (AAC) in Safari.
@@ -361,7 +427,7 @@ function build(root, first) {
       place();
     };
     place();
-    return [message, box, label, done, button('chip mine', 'תמונה אחרת', () => pick('photo'), 'camera')];
+    return [message, box, label, done, button('chip mine', 'תמונה אחרת', () => ask('photo'), 'camera')];
   }
 
   // The greeting. Its start is written on the button once there is one.
@@ -378,11 +444,17 @@ function build(root, first) {
     ? greetingPng(state.greeting, animal().zones, chosen().some(e => e.id === 'zoom'), data.greetSide) : null;
 
   function editGreeting(from) {
+    // The server has already deleted what the video was made from; the video itself stays.
+    if (result?.gone) return tooLate();
     const a = animal(), effects = chosen().map(e => e.id).sort();
     const id = a.own ? -1 : state.animal;
     editedFrom = from;
     if (result) video.pause();
     editor.show({ animal: id, effects, zones: a.zones, key: `${id}|${a.own ? `${a.poster.length}${a.poster.slice(-24)}` : ''}|${effects}` });
+  }
+  function tooLate() {
+    if (result) result.gone = true;
+    note.textContent = LATE;
   }
   function greetingClosed() {
     render();
@@ -401,7 +473,7 @@ function build(root, first) {
   // Making the video.
   async function make() {
     const s = song(), a = animal();
-    if (!s) return say('בחרו שיר');
+    if (!s) return show('song', $('[data-sheet=song]'));
     waiting = true;
     renderSound();
     $('.make').disabled = $('.greet').disabled = true;
@@ -428,6 +500,7 @@ function build(root, first) {
     video.src = download.href = result.url;
     video.muted = false;
     note.textContent = '';
+    $('.credit').textContent = next.credit ? `מנגינה: ${next.credit}` : '';
     share.hidden = !navigator.canShare?.({ files: [file] });
     // Some phones only allow sound after a tap; the video then starts muted.
     video.play().catch(() => { video.muted = true; note.textContent = 'לחצו על הרמקול בסרטון כדי לשמוע'; video.play().catch(() => {}); });
@@ -589,7 +662,7 @@ function build(root, first) {
       const fresh = (key, item) => item && seen[key] !== item.id && (seen[key] = item.id);
       // A rerun has arrived, so whatever was being sent is in.
       if (toast.dataset.stays && !data.making) { toast.hidden = true; toast.dataset.stays = ''; }
-      if (!data.making) waiting = false;
+      if (!data.making && !data.greeting) waiting = false;
       $('.make').disabled = waiting || data.making;
       editor.receive(data.frame);
       if (data.pet === null && state.animal === -1) state.animal = 0;
@@ -606,7 +679,14 @@ function build(root, first) {
         if (data.result.id !== seen.shown) { seen.shown = data.result.id; state.baked = state.sending; }
         showResult(data.result);
       }
-      if (!data.result || data.making) hideResult();
+      // A finished video stays on the screen even after the server has deleted its copy.
+      if (data.making) hideResult();
+      if (data.expired && seen.expired !== data.expired) {
+        seen.expired = data.expired;
+        if (result) result.gone = true;
+        else say('הקבצים שלכם נמחקו מהשרת');
+      }
+      if (data.late && seen.late !== data.late) { seen.late = data.late; tooLate(); }
       alive = true;
       render();
       if (data.mark && data.mark.id !== seen.mark) { seen.mark = data.mark.id; show('pet', $('[data-sheet=animal]')); }
