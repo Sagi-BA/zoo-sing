@@ -14,16 +14,27 @@ import time
 from pathlib import Path
 
 import streamlit as st
+from streamlit.runtime.scriptrunner import get_script_run_ctx
 from PIL import Image, ImageOps
 
 import greeting
+import jobs
 import licensed
 import vault
 
 ROOT = Path(__file__).resolve().parent
-# Store the mutex across Streamlit reruns.
+# These are shared by everyone on the server and kept across Streamlit reruns.
+def present(session):
+    from streamlit.runtime import get_instance
+    return get_instance().is_active_session(session)
+
 @st.cache_resource
-def job_lock():
+def render_queue():
+    return jobs.Queue(present,limit=int(os.getenv('ZOO_JOB_LIMIT','300')),grace=int(os.getenv('ZOO_GRACE','30')))
+
+@st.cache_resource
+def short_lock(purpose):
+    """Face detection and laying a greeting take seconds: they do not wait in the queue, only for each other."""
     return threading.Lock()
 
 def run(cmd, cwd=None, timeout=600):
@@ -49,6 +60,8 @@ html,body,.stApp,[data-testid=stAppViewContainer]{background:#ffc93c!important;o
  background:#1b1440f2;color:#fff;font:700 18px 'Zoo Rubik',Arial,sans-serif;text-align:center;padding:24px}
 .zoo-busy i{width:150px;height:150px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:30px;
  background:radial-gradient(closest-side,#1b1440 82%,transparent 83% 100%),conic-gradient(#ffc93c calc(var(--p)*1%),#ffffff24 0)}
+.st-key-cancel{position:fixed;z-index:1101;bottom:12vh;left:50%;transform:translateX(-50%);width:max-content!important}
+.st-key-cancel button{min-width:160px;min-height:48px;border-radius:999px;border:2px solid #fff;background:transparent;color:#fff;font-weight:700}
 </style>""",unsafe_allow_html=True)
 zoo=ROOT/'zoo'
 # The public site is the default. Only the owner's machine, through start.cmd, plays the private folder.
@@ -129,7 +142,6 @@ def receive(widget):
     # Take the bytes and drop Streamlit's copies at once, so closing the page leaves nothing behind.
     raw,name_sent=clip.getvalue(),clip.name
     from streamlit.runtime import get_instance
-    from streamlit.runtime.scriptrunner import get_script_run_ctx
     get_instance().uploaded_file_mgr.remove_file(get_script_run_ctx().session_id,clip.file_id)
     clip.close()
     my_vault().sweep()
@@ -229,7 +241,7 @@ def detect(raw):
         folder=Path(tmp)
         (folder/'pet.jpg').write_bytes(photo)
         try:
-            with job_lock():
+            with short_lock('detect'):
                 run([sys.executable,ROOT/'pet_detect.py','pet.jpg'],cwd=folder,timeout=100)
             marks=json.loads((folder/'pet.jpg.json').read_text())
         except (OSError,RuntimeError,subprocess.TimeoutExpired):
@@ -243,31 +255,13 @@ def detect(raw):
     return photo,im.size,None,min(im.size)*.32,0
 
 ENGINE='lite-2'
-def create(idx,sound,pet,keep,effects,progress):
-    import cv2,numpy as np
-    from lite_render import FACES,pet_face,render
-    # A built-in animal singing a listed song is rendered once and kept; personal content never is.
-    saved=None
-    if keep and pet is None and LOCAL:
-        key=hashlib.sha256(repr((ENGINE,idx,effects)).encode()+sound).hexdigest()
-        saved=ROOT/'.model/video-cache'/f'{key}.mp4'
-        if saved.exists():return saved.read_bytes()
-    with tempfile.TemporaryDirectory(prefix='zoo-') as temp:
-        folder=Path(temp)
-        (folder/'sound').write_bytes(sound)
-        if pet is None:
-            image,face=cv2.imread(str(zoo/f'{idx}.jpg')),FACES[idx]
-        else:
-            image=cv2.imdecode(np.frombuffer(pet,np.uint8),cv2.IMREAD_COLOR)
-            face=pet_face(own().get('pet_scale',100))
-        render(image,face,folder/'sound',folder/'result.mp4',effects=effects,progress=progress,number=None if pet is not None else idx)
-        result=(folder/'result.mp4').read_bytes()
-    if saved:
-        saved.parent.mkdir(parents=True,exist_ok=True)
-        part=saved.with_suffix('.part')
-        part.write_bytes(result)
-        os.replace(part,saved)
-    return result
+def sound_seconds(sound):
+    """How long the video will be, for estimating the wait."""
+    if sound[:4]==b'RIFF':return min(30,(len(sound)-44)/32000)
+    with tempfile.TemporaryDirectory(prefix='length-') as tmp:
+        (Path(tmp)/'sound').write_bytes(sound)
+        try:return min(30,float(run(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0','sound'],cwd=tmp,timeout=20).stdout))
+        except (RuntimeError,ValueError,subprocess.TimeoutExpired):return 30
 
 def wanted_effects(names,idx):
     # Glasses and crown need marked eyes, which an uploaded photo does not have.
@@ -353,6 +347,32 @@ songs=[listed(title,clip,song) for title,(clip,song) in tracks.items()]
 # A song that is no longer offered is no longer served either.
 for old in served.glob('*'):
     if old.name not in {clip.name for clip,_ in tracks.values()}:old.unlink(missing_ok=True)
+def waiting_text(ahead,seconds):
+    if not ahead:return 'מתחילים…'
+    line='יש אחד לפניך' if ahead==1 else f'יש {ahead} לפניך'
+    if seconds is None:return line
+    minutes=round(seconds/60)
+    about='פחות מדקה' if seconds<45 else 'בערך דקה' if minutes<=1 else 'בערך שתי דקות' if minutes==2 else f'בערך {minutes} דקות'
+    return f'{line}, {about}'
+
+def cancel():
+    wanted=own().pop('job',None)
+    if wanted:render_queue().cancel(wanted['job'])
+
+@st.fragment(run_every=1)
+def waiting_room():
+    """The place in line, then the progress. When there is nothing left to wait for, the whole page runs again."""
+    wanted=own().get('job')
+    if not wanted:st.rerun()
+    state,ahead,seconds=render_queue().status(wanted['job'])
+    if state not in ('waiting','running'):st.rerun()
+    if state=='running':
+        percent=int(wanted['job'].progress*100)
+        inside=f'<i style="--p:{percent}">{percent}%</i>החיה מתחממת לקראת ההופעה…'
+    else:inside=waiting_text(ahead,seconds)
+    st.markdown(f'<div class="zoo-busy" role="status">{inside}</div>',unsafe_allow_html=True)
+    st.button('ביטול',key='cancel',on_click=cancel)
+
 # Everything below handles a visitor's files. It runs inside a function so that nothing of theirs stays
 # behind in the script's variables, which the server keeps until that visitor's next run.
 def page():
@@ -361,6 +381,130 @@ def page():
     greeting_now=st.session_state.pop('greeting_now',None)
     frame_wanted=st.session_state.pop('frame_wanted',None)
     if frame_wanted:own()['frame']=frame_for(frame_wanted)
+
+    # One place for the covering message, there in every run: an element that comes and goes above the screen
+    # would move it, and the screen would be built again without the visitor's choices.
+    box=st.empty()
+    def overlay_box(text):
+        box.markdown(f'<div class="zoo-busy" role="status">{text}</div>',unsafe_allow_html=True)
+
+    def result_of(base,text,confetti=None):
+        """The base video with the greeting and, when the licence asks for it, the credit laid over it."""
+        layer=greeting.with_credit(text,base['credit']) if base['burn'] else text
+        if layer:
+            with short_lock('greeting'):video=greeting.overlay(base['video'],layer)
+        else:video=base['video']
+        return dict(id=stamp(),video=base64.b64encode(video).decode(),credit=base['credit'],
+                    confetti='confetti' in base['effects'] if confetti is None else confetti)
+
+    def finish(wanted,video):
+        """The video has been made: keep it without the greeting, and show it with it."""
+        base=own()['base']=dict(wanted['base'],video=video)
+        if wanted['saved']:
+            wanted['saved'].parent.mkdir(parents=True,exist_ok=True)
+            part=wanted['saved'].with_suffix('.part')
+            part.write_bytes(video)
+            os.replace(part,wanted['saved'])
+        own()['result']=result_of(base,wanted['text'])
+        keep_personal()
+
+    def make(job):
+        """Checks what the screen asked for, then takes a place in the queue unless the video is already there."""
+        # Checked first, so a bad picture fails before the long part.
+        text=greeting.picture(job['greeting']) if job.get('greeting') else None
+        idx=int(job['animal'])
+        if not -1<=idx<len(ANIMALS):raise ValueError('Unknown animal')
+        pet=own().get('pet_ready') if idx==-1 else None
+        keep_personal()
+        if idx==-1 and not pet:raise Expired
+        keep=job['song'] not in clips
+        about=None
+        if keep:
+            found=next((value for value in tracks.values() if value[0].stem==job['song']),None)
+            if not found:raise Expired      # a recording or upload that has been deleted, or a song no longer listed
+            clip,about=found
+            sound=clip.read_bytes()
+        else:
+            sound=clips[job['song']]['data']
+        effects=wanted_effects(job['effects'],idx)
+        scale=own().get('pet_scale',100) if idx==-1 else 0
+        key=hashlib.sha256(repr((ENGINE,idx,effects,scale,len(pet or b''))).encode()+(pet or b'')+sound).hexdigest()
+        facts=dict(key=key,effects=effects,credit=about['credit'] if about else '',
+                   burn=bool(about) and licensed.needs_credit_on_video(about))
+        # The video without a greeting is kept for this visitor, so a new greeting only lays the text again.
+        base=own().get('base')
+        if base and base['key']==key:
+            overlay_box(t('מכינים את הסרטון…','Preparing the video…'))
+            return finish(dict(base=dict(facts),text=text,saved=None),base['video'])
+        # A built-in animal singing a listed song is rendered once and kept; personal content never is.
+        saved=None
+        if keep and pet is None and LOCAL:
+            name=hashlib.sha256(repr((ENGINE,idx,effects)).encode()+sound).hexdigest()
+            saved=ROOT/'.model/video-cache'/f'{name}.mp4'
+            if saved.exists():return finish(dict(base=facts,text=text,saved=None),saved.read_bytes())
+        vault_,ttl=my_vault(),TTL
+        def release():       # called by the queue's thread, also when the visitor has gone
+            vault_.held=False
+            vault_.touch(ttl)
+        waiting=jobs.Job(get_script_run_ctx().session_id,sound,sound_seconds(sound),effects,
+                         number=None if idx==-1 else idx,picture=pet,scale=scale or 100,release=release)
+        vault_.held=True
+        try:render_queue().submit(waiting)
+        except jobs.Full:
+            release()
+            raise
+        own()['job']=dict(job=waiting,base=facts,text=text,saved=saved)
+
+    def greet_again(job):
+        """A new greeting, or none, on the video that is already there."""
+        base=own().get('base')
+        if not base:raise Expired
+        return result_of(base,greeting.picture(job['greeting']) if job.get('greeting') else None,confetti=False)
+
+    def render_failed():
+        logging.exception('render failed')
+        fail(t('היצירה נכשלה. בדקו שהקטע מכיל שמע ונסו שוב.','Could not render. Check the audio and try again.'),retry=True)
+
+    # All of this comes before the screen is drawn, so that what happened is shown in the same run.
+    if making and not own().get('job'):      # a second tap while one is on its way asks for nothing
+        own().pop('result',None)
+        try:
+            make(making)
+        except Expired:
+            fail(t('הקבצים שלכם כבר נמחקו מהשרת. העלו או הקליטו שוב וצרו סרטון חדש.','Your files were deleted. Send them again.'))
+        except jobs.Full:
+            fail(t('יש עומס כרגע, נסו שוב בעוד כמה דקות. הבחירות שלכם נשמרו.','Busy right now. Try again in a few minutes.'),retry=True)
+        except Exception:
+            render_failed()
+    elif greeting_now:
+        overlay_box(t('מוסיפים את הברכה…','Adding the greeting…'))
+        try:
+            own()['result']=greet_again(greeting_now)
+        except Expired:
+            st.session_state.late=stamp()      # said quietly on the result screen
+        except Exception:
+            # The greeting arrives only as a picture, so its text cannot end up in the log.
+            logging.exception('greeting failed')
+            fail(t('לא הצלחנו להוסיף את הברכה. נסו שוב.','Could not add the greeting. Try again.'),retry='greet')
+
+    wanted=own().get('job')
+    if wanted:
+        state=wanted['job'].state
+        if state not in ('waiting','running'):
+            own().pop('job')
+            try:
+                if state=='done':
+                    overlay_box(t('מכינים את הסרטון…','Preparing the video…'))
+                    video=render_queue().take(wanted['job'])
+                    if video is None:state='gone'
+                    else:finish(wanted,video)
+            except Exception:
+                render_failed()
+            if state=='failed':fail(t('היצירה נכשלה. בדקו שהקטע מכיל שמע ונסו שוב.','Could not render.'),retry=True)
+            elif state=='timeout':fail(t('היצירה ארכה יותר מדי ונעצרה. נסו שוב.','It took too long and was stopped.'),retry=True)
+            elif state=='gone':fail(t('התור שלכם פג. הבחירות שלכם נשמרו.','Your place in line was given up.'),retry=True)
+
+    box.empty()
 
     mark=None
     if own().get('pet_raw'):
@@ -382,7 +526,7 @@ def page():
         effects=[dict(id=key,name=name,eyes=eyes) for key,name,eyes in EFFECTS],
         pet=own().get('pet_card'),mark=mark,
         select=st.session_state.get('select'),error=st.session_state.get('error'),result=result,late=st.session_state.get('late'),
-        making=bool(making),greeting=bool(greeting_now),frame=own().get('frame'),greetSide=greeting.SIDE,
+        making=bool(own().get('job')),greeting=bool(greeting_now),frame=own().get('frame'),greetSide=greeting.SIDE,
         edition='local' if LOCAL else 'public',contact=licensed.report_address(public),expired=my_vault().deleted,
         minutes=max(1,round(TTL/60)),
         warning=t('לא ניתן לקרוא כרגע: ','Currently unavailable: ')+', '.join(failed) if failed else '',
@@ -401,77 +545,6 @@ def page():
 
     if result and result['confetti']:
         st.components.v2.component('zoo_party',html='<span></span>',js=(ROOT/'party.js').read_text('utf8'))(data=result['id'],key='party')
-
-    def overlay_box(text):
-        st.empty().markdown(f'<div class="zoo-busy" role="status">{text}</div>',unsafe_allow_html=True)
-
-    def result_of(base,text,confetti=None):
-        """The base video with the greeting and, when the licence asks for it, the credit laid over it."""
-        layer=greeting.with_credit(text,base['credit']) if base['burn'] else text
-        video=greeting.overlay(base['video'],layer) if layer else base['video']
-        return dict(id=stamp(),video=base64.b64encode(video).decode(),credit=base['credit'],
-                    confetti='confetti' in base['effects'] if confetti is None else confetti)
-
-    def make(job):
-        """Checks what the screen asked for and renders it."""
-        # Checked first, so a bad picture fails before the long part.
-        text=greeting.picture(job['greeting']) if job.get('greeting') else None
-        idx=int(job['animal'])
-        if not -1<=idx<len(ANIMALS):raise ValueError('Unknown animal')
-        pet=own().get('pet_ready') if idx==-1 else None
-        keep_personal()
-        if idx==-1 and not pet:raise Expired
-        keep=job['song'] not in clips
-        about=None
-        if keep:
-            found=next((value for value in tracks.values() if value[0].stem==job['song']),None)
-            if not found:raise Expired      # a recording or upload that has been deleted, or a song no longer listed
-            clip,about=found
-            sound=clip.read_bytes()
-        else:
-            sound=clips[job['song']]['data']
-        effects=wanted_effects(job['effects'],idx)
-        stage=st.empty()
-        def show(done):
-            percent=int(done*100)
-            stage.markdown(f'<div class="zoo-busy" role="status"><i style="--p:{percent}">{percent}%</i>{t("החיה מתחממת לקראת ההופעה…","Warming up…")}</div>',unsafe_allow_html=True)
-        show(0)
-        # The video without a greeting is kept for this visitor, so a new greeting only lays the text again.
-        scale=own().get('pet_scale',100) if idx==-1 else 0
-        key=hashlib.sha256(repr((ENGINE,idx,effects,scale,len(pet or b''))).encode()+(pet or b'')+sound).hexdigest()
-        base=own().get('base')
-        if not base or base['key']!=key:
-            base=own()['base']=dict(key=key,video=create(idx,sound,pet,keep,effects,show),effects=effects)
-        base.update(credit=about['credit'] if about else '',burn=bool(about) and licensed.needs_credit_on_video(about))
-        show(1)
-        made=result_of(base,text)
-        keep_personal()
-        return made
-
-    def greet_again(job):
-        """A new greeting, or none, on the video that is already there."""
-        base=own().get('base')
-        if not base:raise Expired
-        return result_of(base,greeting.picture(job['greeting']) if job.get('greeting') else None,confetti=False)
-
-    if making or greeting_now:
-        if making:own().pop('result',None)
-        else:overlay_box(t('מוסיפים את הברכה…','Adding the greeting…'))
-        lock=job_lock()
-        again=True if making else 'greet'      # what the retry button should repeat
-        if lock.acquire(False):
-            try:
-                own()['result']=make(making) if making else greet_again(greeting_now)
-            except Expired:
-                if not making:st.session_state.late=stamp()      # said quietly on the result screen
-                else:fail(t('הקבצים שלכם כבר נמחקו מהשרת. העלו או הקליטו שוב וצרו סרטון חדש.','Your files were deleted. Send them again.'))
-            except Exception:
-                # The greeting arrives only as a picture, so its text cannot end up in the log.
-                logging.exception('render failed')
-                fail(t('היצירה נכשלה. בדקו שהקטע מכיל שמע ונסו שוב.','Could not render. Check the audio and try again.') if making
-                     else t('לא הצלחנו להוסיף את הברכה. נסו שוב.','Could not add the greeting. Try again.'),retry=again)
-            finally:lock.release()
-        else:fail(t('המנוע עסוק, נסו שוב בעוד רגע.','Engine busy. Try again shortly.'),retry=again)
-        st.rerun()
+    if own().get('job'):waiting_room()
 
 page()

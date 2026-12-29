@@ -14,6 +14,7 @@ class Vault:
         self.data={}
         self.expires=None
         self.deleted=None      # changes each time files were deleted, so the screen can tell
+        self.held=False        # the files are waiting in the queue: not deleted until it is done with them
 
     def touch(self,ttl):
         """Starts the time over."""
@@ -25,7 +26,7 @@ class Vault:
 
     def sweep(self):
         with _lock:
-            if self.expires is None or time.time()<self.expires:return
+            if self.held or self.expires is None or time.time()<self.expires:return
             had=any(self.data.values())
             self.data.clear()
             self.expires=None
