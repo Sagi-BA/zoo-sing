@@ -49,7 +49,7 @@ function build(root, first) {
   const state = window.zooSentence ||= { animal: 0, song: null, fx: [], muted: true, heard: false, seen: {} };
   let waiting = false, recording = null, result = null, api;
   const resultBox = $('.result'), video = $('.result video'), note = $('.note'), share = $('.share'), download = $('.download');
-  let data = first, open = null, opener = null, toastTimer = 0, alive = true;
+  let data = first, open = null, opener = null, toastTimer = 0, alive = true, editedFrom = null;
   const videos = new Map();           // loops of the chosen animal and its two neighbours
 
   fonts(first.fonts);
@@ -66,6 +66,8 @@ function build(root, first) {
   // Glasses and crown need marked eyes, which an uploaded photo does not have.
   const offered = () => data.effects.filter(e => !animal().own || !e.eyes);
   const chosen = () => offered().filter(e => state.fx.includes(e.id));
+  const greeted = () => state.greeting?.text.trim() || '';
+  const greetingKey = () => JSON.stringify(greeted() ? state.greeting : null);
 
   function render() {
     const a = animal(), s = song(), fx = chosen();
@@ -79,6 +81,7 @@ function build(root, first) {
     windowBox.setAttribute('aria-label', `${a.name}. החליקו או השתמשו בחצים להחלפת חיה`);
     renderPicture();
     renderSound();
+    renderGreeting();
     if (open) renderSheet();
     fit();
   }
@@ -203,7 +206,7 @@ function build(root, first) {
       items.push(...marker());
     } else {
       items.push(element('p', 'message', data.error.text));
-      if (data.error.retry) items.push(button('wide', 'נסו שוב', () => { close(); make(); }));
+      if (data.error.retry) items.push(button('wide', 'נסו שוב', () => { close(); data.error.retry === 'greet' ? regreet() : make(); }));
     }
     list.replaceChildren(...items);
     list.scrollTop = scroll;
@@ -231,8 +234,9 @@ function build(root, first) {
   function say(text, stays) {
     toast.textContent = text;
     toast.hidden = false;
+    toast.dataset.stays = stays ? 'yes' : '';
     clearTimeout(toastTimer);
-    if (!stays) toastTimer = setTimeout(() => toast.hidden = true, 2600);
+    if (!stays) toastTimer = setTimeout(() => toast.hidden = true, 3500);
   }
 
   // Files travel through the hidden Streamlit upload widgets.
@@ -274,7 +278,7 @@ function build(root, first) {
 
   // Recording: webm in Chrome and Firefox, mp4 (AAC) in Safari.
   function recorder() {
-    const message = element('p', 'message', 'עד 10 שניות. לחצו והתחילו לשיר.');
+    const message = element('p', 'message', 'עד 30 שניות. לחצו והתחילו לשיר.');
     const start = button('wide', 'התחלת הקלטה', () => recording ? stopRecording(false) : startRecording(start, message), 'mic');
     return [message, start];
   }
@@ -310,8 +314,9 @@ function build(root, first) {
       const began = Date.now();
       const tick = () => {
         const seconds = Math.floor((Date.now() - began) / 1000);
-        message.textContent = `מקליטים… ${seconds} מתוך 10 שניות`;
-        if (seconds >= 10) stopRecording(false);
+        const left = element('b', 'left', String(Math.max(0, 30 - seconds)));
+        message.replaceChildren('מקליטים… נשארו ', left, ' שניות');
+        if (seconds >= 30) stopRecording(false);
       };
       tick();
       session.timer = setInterval(tick, 200);
@@ -359,18 +364,62 @@ function build(root, first) {
     return [message, box, label, done, button('chip mine', 'תמונה אחרת', () => pick('photo'), 'camera')];
   }
 
+  // The greeting. Its start is written on the button once there is one.
+  function renderGreeting() {
+    const text = greeted().replace(/\s+/g, ' '), short = letters(text);
+    const start = short.length > 9 ? `${short.slice(0, 8).join('')}…` : text;
+    const main = $('.greet'), again = $('.regreet');
+    main.textContent = text ? start : '+ ברכה';
+    main.setAttribute('aria-label', text ? `עריכת הברכה: ${text}` : 'הוספת ברכה');
+    again.textContent = text ? 'עריכת ברכה' : '+ ברכה';
+    main.disabled = waiting || !!data.making;
+  }
+  const picture = async () => greeted()
+    ? greetingPng(state.greeting, animal().zones, chosen().some(e => e.id === 'zoom'), data.greetSide) : null;
+
+  function editGreeting(from) {
+    const a = animal(), effects = chosen().map(e => e.id).sort();
+    const id = a.own ? -1 : state.animal;
+    editedFrom = from;
+    if (result) video.pause();
+    editor.show({ animal: id, effects, zones: a.zones, key: `${id}|${a.own ? `${a.poster.length}${a.poster.slice(-24)}` : ''}|${effects}` });
+  }
+  function greetingClosed() {
+    render();
+    editedFrom?.focus({ preventScroll: true });
+    // From the result screen a changed greeting is laid on the same video again.
+    if (result && greetingKey() !== state.baked) regreet();
+  }
+  async function regreet() {
+    waiting = true;
+    renderSound();
+    state.sending = greetingKey();
+    try { api.send('greet', { greeting: await picture(), at: Date.now() }); }
+    catch (error) { waiting = false; say('לא הצלחנו לצייר את הברכה'); }
+  }
+
   // Making the video.
-  function make() {
+  async function make() {
     const s = song(), a = animal();
     if (!s) return say('בחרו שיר');
     waiting = true;
     renderSound();
-    $('.make').disabled = true;
-    api.send('make', { animal: a.own ? -1 : state.animal, song: s.id, effects: chosen().map(e => e.id) });
+    $('.make').disabled = $('.greet').disabled = true;
+    const job = { animal: a.own ? -1 : state.animal, song: s.id, effects: chosen().map(e => e.id) };
+    try {
+      state.sending = greetingKey();
+      job.greeting = await picture();
+    } catch (error) {
+      waiting = false;
+      render();
+      return say('לא הצלחנו לצייר את הברכה');
+    }
+    api.send('make', job);
   }
 
   // The finished video.
   function showResult(next) {
+    if (result) URL.revokeObjectURL(result.url);
     const bytes = Uint8Array.from(atob(next.video), c => c.charCodeAt(0));
     const file = new File([bytes], 'zoo-sing.mp4', { type: 'video/mp4' });
     result = { id: next.id, file, url: URL.createObjectURL(file) };
@@ -430,6 +479,7 @@ function build(root, first) {
     if (!app.isConnected) return;
     if (e.key === 'Escape') return close();
     if (open || result || waiting) return;
+    if (editor.open) return;
     const direction = { ArrowLeft: 1, ArrowRight: -1 }[e.key];
     if (direction) { e.preventDefault(); step(direction); }
   };
@@ -439,6 +489,9 @@ function build(root, first) {
   shade.onclick = close;
   $('.done').onclick = close;
   $('.make').onclick = make;
+  const editor = greetingEditor(root, state, { send: value => api.send('frame', value), closed: greetingClosed });
+  $('.greet').onclick = () => editGreeting($('.greet'));
+  $('.regreet').onclick = () => editGreeting($('.regreet'));
   sound.onclick = () => { state.muted = !state.muted; state.heard = true; renderSound(); };
   const resize = new ResizeObserver(() => { fit(); });
   resize.observe($('.column'));
@@ -535,18 +588,24 @@ function build(root, first) {
       const seen = state.seen;
       const fresh = (key, item) => item && seen[key] !== item.id && (seen[key] = item.id);
       // A rerun has arrived, so whatever was being sent is in.
-      if (!toast.hidden && !data.making) toast.hidden = true;
+      if (toast.dataset.stays && !data.making) { toast.hidden = true; toast.dataset.stays = ''; }
       if (!data.making) waiting = false;
       $('.make').disabled = waiting || data.making;
+      editor.receive(data.frame);
       if (data.pet === null && state.animal === -1) state.animal = 0;
       // Switch to what has just arrived, also when Streamlit rebuilt the screen.
       if (fresh('select', data.select)) {
         if (data.select.song !== undefined) state.song = data.select.song;
         if (data.select.animal !== undefined) state.animal = data.select.animal;
         close();
+        if (data.select.cut) say('השיר ארוך, ניקח את 30 השניות הראשונות');
       }
       if (!allSongs().some(s => s.id === state.song)) state.song = data.songs[0]?.id ?? data.clips[0]?.id ?? null;
-      if (data.result && data.result.id !== seen.result && data.result.id !== result?.id) showResult(data.result);
+      if (data.result && data.result.id !== seen.result && data.result.id !== result?.id) {
+        // The greeting that was sent is now part of the video (a failure keeps the old one).
+        if (data.result.id !== seen.shown) { seen.shown = data.result.id; state.baked = state.sending; }
+        showResult(data.result);
+      }
       if (!data.result || data.making) hideResult();
       alive = true;
       render();
@@ -558,7 +617,7 @@ function build(root, first) {
       setTimeout(() => {
         if (app.isConnected) return;
         alive = false; audio.pause(); video.pause(); stopRecording(true); resize.disconnect();
-        window.removeEventListener('keydown', keys); window.removeEventListener('change', chosenFile, true);
+        window.removeEventListener('keydown', keys); window.removeEventListener('change', chosenFile, true); editor.dispose();
       }, 0);
     },
   };

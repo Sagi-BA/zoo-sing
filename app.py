@@ -16,6 +16,8 @@ from pathlib import Path
 import streamlit as st
 from PIL import Image, ImageOps
 
+import greeting
+
 ROOT = Path(__file__).resolve().parent
 # Store the mutex across Streamlit reruns.
 @st.cache_resource
@@ -57,19 +59,22 @@ animals=[name for name,_ in ANIMALS]
 # Glasses and crown need marked eyes.
 EFFECTS=[('confetti','קונפטי',False),('lights','אורות במה',False),('glasses','משקפי שמש',True),('crown','כתר',True),
          ('disco','דיסקו',False),('notes','תווים ולבבות',False),('equalizer','אקולייזר',False),('zoom','זום לפי הקצב',False)]
-def decode_audio(raw,recording):
-    # Bound decoding, including inputs that misreport container duration.
+def decode_audio(raw):
+    """The first 30 seconds of what was sent, and whether more was left out."""
+    # Decoding a little past the limit tells a long file from one that only rounds up to 30 seconds,
+    # and still bounds inputs that misreport their duration.
     with tempfile.TemporaryDirectory(prefix='audio-') as tmp:
         source_file=Path(tmp)/'input'
         source_file.write_bytes(raw)
-        out=subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','file,pipe','-format_whitelist','mp3,wav,mov,ogg,flac,aac,matroska,webm','-i',str(source_file),'-map','0:a:0','-t','10' if recording else '10.1','-ac','1','-ar','16000','-f','s16le','pipe:1'],capture_output=True,timeout=25)
+        out=subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','file,pipe','-format_whitelist','mp3,wav,mov,ogg,flac,aac,matroska,webm','-i',str(source_file),'-map','0:a:0','-t','30.5','-ac','1','-ar','16000','-f','s16le','pipe:1'],capture_output=True,timeout=25)
     if out.returncode or len(out.stdout)<8000:raise ValueError(t('לא נמצא שמע תקין.','No usable audio found.'))
-    if len(out.stdout)>320000:raise ValueError(t('הקובץ ארוך מדי. בחרו קטע של עד 10 שניות.','Select a file of 10 seconds or less.'))
+    second=32000     # bytes of 16kHz mono
+    sound,cut=out.stdout[:30*second],len(out.stdout)>30.2*second
     import io,wave
     buf=io.BytesIO()
     with wave.open(buf,'wb') as w:
-        w.setparams((1,2,16000,0,'NONE',''));w.writeframes(out.stdout)
-    return buf.getvalue()
+        w.setparams((1,2,16000,0,'NONE',''));w.writeframes(sound)
+    return buf.getvalue(),cut
 
 PHOTO_TYPES=['jpg','jpeg','png','webp']
 AUDIO_TYPES=['mp3','wav','m4a','aac','ogg','flac','webm','opus','mpeg']
@@ -86,11 +91,13 @@ def fail(text,retry=False):
 def add_audio(kind,raw,name):
     try:
         label=t('ההקלטה שלי','My recording') if kind=='mic' else name
-        st.session_state.setdefault('clips',{})[kind]=dict(data=decode_audio(raw,kind=='mic'),label=label,id=stamp())
+        data,cut=decode_audio(raw)
+        st.session_state.setdefault('clips',{})[kind]=dict(data=data,label=label,id=stamp())
     except (ValueError,subprocess.TimeoutExpired) as err:
         fail(str(err) if isinstance(err,ValueError) else t('לא נמצא שמע תקין.','No usable audio found.'))
         return
-    choose(song=kind)
+    # A recording stops by itself at the limit, so only a chosen file is worth a word.
+    choose(song=kind,cut=cut and kind!='mic')
 
 def receive(widget):
     """A file arrived: chosen, dropped on the screen, or just recorded."""
@@ -145,7 +152,7 @@ def pet_card(aligned,scale):
     backdrop=cv2.GaussianBlur(cv2.resize(picture,(SIDE,SIDE)),(0,0),18).astype(np.float32)
     jpeg=cv2.imencode('.jpg',framed(picture,matrix,backdrop))[1].tobytes()
     point=lambda p:[float(v)/SIDE for v in matrix@np.array([p[0],p[1],1])]
-    return dict(name=t('החיה שלי','My pet'),female=True,own=True,poster=data_url('image/jpeg',jpeg),
+    return dict(zones=greeting.zones(face),name=t('החיה שלי','My pet'),female=True,own=True,poster=data_url('image/jpeg',jpeg),
                 mouth=point(face['mouth']),neck=point(face['neck']))
 
 # What the screen sends back.
@@ -167,6 +174,12 @@ def on_make():
 
 def on_again():
     st.session_state.pop('result',None)
+
+def on_frame():
+    st.session_state.frame_wanted=st.session_state.sentence.frame
+
+def on_greet():
+    st.session_state.greeting_now=st.session_state.sentence.greet
 
 def detect(raw):
     with Image.open(io.BytesIO(raw)) as im:
@@ -221,13 +234,47 @@ def create(idx,sound,pet,keep,effects,progress):
         os.replace(part,saved)
     return result
 
+def wanted_effects(names,idx):
+    # Glasses and crown need marked eyes, which an uploaded photo does not have.
+    return tuple(sorted(key for key,_,eyes in EFFECTS if key in names and not (eyes and idx==-1)))
+
+@st.cache_data(max_entries=60,show_spinner=False)
+def animal_frame(idx,effects):
+    import cv2
+    from lite_render import FACES
+    return greeting.still(cv2.imread(str(zoo/f'{idx}.jpg')),FACES[idx],effects,idx)
+
+def frame_for(wanted):
+    """The picture behind the greeting editor. A failure is reported so the editor can offer to retry."""
+    key=str(wanted.get('key',''))[:200]
+    try:
+        idx=int(wanted['animal'])
+        if not -1<=idx<len(ANIMALS):raise ValueError('Unknown animal')
+        effects=wanted_effects(wanted['effects'],idx)
+        if idx==-1:
+            import cv2,numpy as np
+            from lite_render import pet_face
+            pet,scale=st.session_state.pet_ready,st.session_state.get('pet_scale',100)
+            cached=(hashlib.sha256(pet).hexdigest(),scale,effects)
+            if st.session_state.get('pet_frame',(None,))[0]!=cached:
+                image=cv2.imdecode(np.frombuffer(pet,np.uint8),cv2.IMREAD_COLOR)
+                st.session_state.pet_frame=(cached,greeting.still(image,pet_face(scale),effects,None))
+            jpeg=st.session_state.pet_frame[1]
+        else:
+            jpeg=animal_frame(idx,effects)
+        return dict(key=key,url=data_url('image/jpeg',jpeg))
+    except Exception:
+        logging.exception('greeting frame failed')
+        return dict(key=key,failed=True,id=stamp())
+
 def asset(path):
     return f'app/static/{path.relative_to(static).as_posix()}?v={int(path.stat().st_mtime)}' if path.exists() else None
 
 def animal_data(number,name,gender):
+    from lite_render import FACES
     folder=static/'loops'
     info=folder/f'{number}.json'
-    return dict(json.loads(info.read_text()) if info.exists() else {},name=name,female=gender=='f',own=False,
+    return dict(json.loads(info.read_text()) if info.exists() else {},zones=greeting.zones(FACES[number]),name=name,female=gender=='f',own=False,
                 poster=asset(folder/f'{number}.jpg'),thumb=asset(folder/f'{number}-thumb.jpg'),video=asset(folder/f'{number}.mp4'),
                 glasses=asset(folder/f'{number}-glasses.png'),crown=asset(folder/f'{number}-crown.png'))
 
@@ -250,6 +297,9 @@ def listed(label,clip):
 songs=[listed(label,clip) for label,(clip,_) in tracks.items()]
 clips=st.session_state.setdefault('clips',{})
 making=st.session_state.pop('making',None)
+greeting_now=st.session_state.pop('greeting_now',None)
+frame_wanted=st.session_state.pop('frame_wanted',None)
+if frame_wanted:st.session_state.frame=frame_for(frame_wanted)
 
 mark=None
 if st.session_state.get('pet_raw'):
@@ -261,15 +311,17 @@ if st.session_state.get('pet_raw'):
 result=st.session_state.get('result')
 
 screen=st.components.v2.component('zoo_sentence',html=(UI/'sentence.html').read_text('utf8'),
-                                  css=(UI/'sentence.css').read_text('utf8'),js=(UI/'sentence.js').read_text('utf8'))
-screen(key='sentence',on_pet_change=on_pet,on_make_change=on_make,on_again_change=on_again,data=dict(
+                                  css=(UI/'sentence.css').read_text('utf8'),
+                                  js=(UI/'greeting.js').read_text('utf8')+(UI/'sentence.js').read_text('utf8'))
+screen(key='sentence',on_pet_change=on_pet,on_make_change=on_make,on_again_change=on_again,
+       on_frame_change=on_frame,on_greet_change=on_greet,data=dict(
     animals=[animal_data(i,name,gender) for i,(name,gender) in enumerate(ANIMALS)],
     songs=songs,
     clips=[dict(id=kind,title=clip['label'],url=data_url('audio/wav',clip['data'])) for kind,clip in clips.items()],
     effects=[dict(id=key,name=name,eyes=eyes) for key,name,eyes in EFFECTS],
     pet=st.session_state.get('pet_card'),mark=mark,
     select=st.session_state.get('select'),error=st.session_state.get('error'),result=result,
-    making=bool(making),
+    making=bool(making or greeting_now),frame=st.session_state.get('frame'),greetSide=greeting.SIDE,
     warning=t('לא ניתן לקרוא כרגע: ','Currently unavailable: ')+', '.join(failed) if failed else '',
     share=dict(url=os.getenv('ZOO_PUBLIC_URL',''),text=t('גם לכם יש חיה ששרה?','Make your own singing animal')),
     fonts=(static/'fonts/fonts.css').read_text('utf8').replace('BASE','app/static/fonts/'),
@@ -286,8 +338,17 @@ watch_music()
 if result and result['confetti']:
     st.components.v2.component('zoo_party',html='<span></span>',js=(ROOT/'party.js').read_text('utf8'))(data=result['id'],key='party')
 
+def overlay_box(text):
+    st.empty().markdown(f'<div class="zoo-busy" role="status">{text}</div>',unsafe_allow_html=True)
+
+def result_of(video,effects,confetti=None):
+    return dict(id=stamp(),video=base64.b64encode(video).decode(),
+                confetti='confetti' in effects if confetti is None else confetti)
+
 def make(job):
     """Checks what the screen asked for and renders it."""
+    # Checked first, so a bad picture fails before the long part.
+    text=greeting.picture(job['greeting']) if job.get('greeting') else None
     idx=int(job['animal'])
     if not -1<=idx<len(ANIMALS):raise ValueError('Unknown animal')
     pet=st.session_state.get('pet_ready') if idx==-1 else None
@@ -298,26 +359,41 @@ def make(job):
         sound=clip.read_bytes()
     else:
         sound=clips[job['song']]['data']
-    # Glasses and crown need marked eyes, which an uploaded photo does not have.
-    effects=tuple(sorted(key for key,_,eyes in EFFECTS if key in job['effects'] and not (eyes and idx==-1)))
+    effects=wanted_effects(job['effects'],idx)
     stage=st.empty()
     def show(done):
         percent=int(done*100)
         stage.markdown(f'<div class="zoo-busy" role="status"><i style="--p:{percent}">{percent}%</i>{t("החיה מתחממת לקראת ההופעה…","Warming up…")}</div>',unsafe_allow_html=True)
     show(0)
-    video=create(idx,sound,pet,keep,effects,show)
+    # The video without a greeting is kept for this visitor, so a new greeting only lays the text again.
+    scale=st.session_state.get('pet_scale',100) if idx==-1 else 0
+    key=hashlib.sha256(repr((ENGINE,idx,effects,scale,len(pet or b''))).encode()+(pet or b'')+sound).hexdigest()
+    base=st.session_state.get('base')
+    if not base or base['key']!=key:
+        base=st.session_state.base=dict(key=key,video=create(idx,sound,pet,keep,effects,show),effects=effects)
     show(1)
-    return dict(id=stamp(),video=base64.b64encode(video).decode(),confetti='confetti' in effects)
+    return result_of(greeting.overlay(base['video'],text) if text else base['video'],effects)
 
-if making:
-    st.session_state.pop('result',None)
+def greet_again(job):
+    """A new greeting, or none, on the video that is already there."""
+    base=st.session_state.base
+    video=base['video']
+    if job.get('greeting'):video=greeting.overlay(video,greeting.picture(job['greeting']))
+    return result_of(video,base['effects'],confetti=False)
+
+if making or greeting_now:
+    if making:st.session_state.pop('result',None)
+    else:overlay_box(t('מוסיפים את הברכה…','Adding the greeting…'))
     lock=job_lock()
+    again=True if making else 'greet'      # what the retry button should repeat
     if lock.acquire(False):
         try:
-            st.session_state.result=make(making)
+            st.session_state.result=make(making) if making else greet_again(greeting_now)
         except Exception:
+            # The greeting arrives only as a picture, so its text cannot end up in the log.
             logging.exception('render failed')
-            fail(t('היצירה נכשלה. בדקו שהקטע מכיל שמע ונסו שוב.','Could not render. Check the audio and try again.'),retry=True)
+            fail(t('היצירה נכשלה. בדקו שהקטע מכיל שמע ונסו שוב.','Could not render. Check the audio and try again.') if making
+                 else t('לא הצלחנו להוסיף את הברכה. נסו שוב.','Could not add the greeting. Try again.'),retry=again)
         finally:lock.release()
-    else:fail(t('המנוע עסוק, נסו שוב בעוד רגע.','Engine busy. Try again shortly.'),retry=True)
+    else:fail(t('המנוע עסוק, נסו שוב בעוד רגע.','Engine busy. Try again shortly.'),retry=again)
     st.rerun()

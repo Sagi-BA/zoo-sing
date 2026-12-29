@@ -34,7 +34,10 @@
       <span class="line"><span>עם</span><button type="button" class="word" data-sheet="fx" aria-haspopup="dialog"></button></span>
     </p>
 
-    <button type="button" class="make">צור סרטון</button>
+    <div class="actions">
+      <button type="button" class="make">צור סרטון</button>
+      <button type="button" class="greet" aria-haspopup="dialog"></button>
+    </div>
   </div>
 
   <div class="result" hidden>
@@ -44,9 +47,41 @@
       <p class="note" role="status"></p>
       <button type="button" class="action main share">שיתוף הסרטון</button>
       <a class="action download" download="zoo-sing.mp4">הורדת הסרטון</a>
-      <button type="button" class="action again">עוד אחד</button>
+      <div class="pair">
+        <button type="button" class="action regreet" aria-haspopup="dialog"></button>
+        <button type="button" class="action again">עוד אחד</button>
+      </div>
     </div>
   </div>
+
+  <section class="editor" role="dialog" aria-modal="true" aria-label="עריכת ברכה" hidden>
+    <div class="column">
+      <div class="head">
+        <button type="button" class="erase">מחיקה</button>
+        <button type="button" class="reset">איפוס</button>
+        <button type="button" class="ok">סיימתי</button>
+      </div>
+      <div class="view">
+        <div class="board">
+          <img class="still" alt="" draggable="false" hidden>
+          <canvas class="words" width="560" height="560" role="img"></canvas>
+          <i class="guide across" hidden></i>
+          <i class="guide down" hidden></i>
+          <div class="wait" role="status"><span></span><button type="button" hidden>נסו שוב</button></div>
+        </div>
+      </div>
+      <div class="write">
+        <textarea rows="2" dir="auto" enterkeyhint="enter" placeholder="כתבו ברכה" aria-label="טקסט הברכה"></textarea>
+        <span class="count" dir="ltr"></span>
+      </div>
+      <div class="extras">
+        <div class="ideas" role="group" aria-label="הצעות"></div>
+        <div class="looks" role="group" aria-label="סגנון"></div>
+        <label class="slider size">גודל<input type="range" step="0.5"></label>
+        <label class="slider angle">זווית<input type="range" min="-180" max="180" step="1" dir="ltr"></label>
+      </div>
+    </div>
+  </section>
 
   <div class="shade" hidden></div>
   <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>

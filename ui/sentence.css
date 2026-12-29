@@ -40,7 +40,49 @@ h1{margin:0;font:700 22px/1.2 'Zoo Rubik',Arial,sans-serif;color:var(--ink);lett
   font-size:var(--big);font-weight:700;line-height:1;display:flex;align-items:center;gap:10px}
 .word span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-block:.05em}
 
-.make{flex:0 0 60px;margin-top:16px;border:0;border-radius:30px;background:var(--ink);color:#fff;font-size:20px;font-weight:700}
+.actions{flex:0 0 60px;margin-top:16px;display:flex;gap:8px}
+.make{flex:1 1 auto;border:0;border-radius:30px;background:var(--ink);color:#fff;font-size:20px;font-weight:700}
+.greet{flex:0 1 auto;max-width:44%;min-width:96px;padding:0 16px;border:2px solid var(--ink);border-radius:30px;background:#fff;color:var(--ink);
+  font-size:17px;font-weight:700;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.make:disabled,.greet:disabled{opacity:.6}
+.pair{display:flex;gap:8px}
+.pair .action{flex:1 1 0}
+
+/* The greeting editor fills the screen; its square has the shape of the finished video. */
+.editor{position:absolute;top:0;left:0;right:0;height:100%;z-index:3;display:flex;justify-content:center;background:var(--ink);color:#fff;
+  touch-action:pan-x pan-y;overflow:hidden}
+.editor .column{gap:8px;padding-top:calc(8px + env(safe-area-inset-top));padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+.editor button{min-height:44px;border:2px solid #4a3f8a;border-radius:22px;background:transparent;color:#fff;font-size:15px;font-weight:600;padding:0 14px;white-space:nowrap}
+.editor button:focus-visible{outline-color:#ffc93c}
+.editor .head{flex:0 0 auto;gap:8px}
+.editor .erase{margin-inline-end:auto}
+.editor .ok{background:#ffc93c;border-color:#ffc93c;color:var(--ink);font-weight:700;padding:0 24px}
+.view{flex:1 1 0;min-height:110px;container-type:size;display:flex;align-items:center;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none;cursor:move}
+/* No scrolling or page zoom can start on the preview. touch-action is not inherited, so the children repeat it. */
+.view *{touch-action:none}
+.board{position:relative;width:min(100cqw,100cqh);aspect-ratio:1;border-radius:6px;overflow:hidden;background:#3b3270}
+.board .still,.board canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;-webkit-touch-callout:none}
+.guide{position:absolute;pointer-events:none;background:#69edc1}
+.guide.across{left:0;right:0;top:50%;height:1px}
+.guide.down{top:0;bottom:0;left:50%;width:1px}
+.wait{position:absolute;top:8px;left:8px;right:8px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:14px;text-align:center;pointer-events:none}
+.wait span{padding:4px 12px;border-radius:14px;background:#000a}
+.wait button{pointer-events:auto;background:var(--ink)}
+.write{flex:0 0 auto;position:relative}
+/* 16px or more, or iPhone zooms the page when the field gets the keyboard. */
+.write textarea{display:block;width:100%;height:64px;resize:none;border:0;border-radius:16px;padding:8px 14px 8px 46px;font:600 17px/1.4 'Zoo Rubik',Arial,sans-serif;background:#fff;color:var(--ink);unicode-bidi:plaintext;text-align:start}
+.write textarea:focus-visible{outline:3px solid #ffc93c}
+.count{position:absolute;left:10px;bottom:6px;font-size:13px;color:#5b5580}
+.extras{flex:0 0 auto;display:flex;flex-direction:column;gap:8px}
+.ideas{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
+.ideas button{flex:0 0 auto}
+.looks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.editor .looks button{padding:0 4px}
+.editor .looks button[aria-pressed=true]{background:#fff;border-color:#fff;color:var(--ink)}
+.slider{display:flex;align-items:center;gap:12px;font-size:15px;min-height:44px}
+.slider span{min-width:3em}
+.slider input{flex:1;min-width:0;height:44px;accent-color:#ffc93c;margin:0}
+.editor.typing .extras{display:none}
 
 .shade{position:absolute;inset:0;background:#0b062399;z-index:2}
 .sheet{position:absolute;bottom:0;left:0;right:0;margin-inline:auto;max-width:430px;max-height:min(76%,560px);z-index:3;display:flex;flex-direction:column;gap:14px;
@@ -94,6 +136,7 @@ h1{margin:0;font:700 22px/1.2 'Zoo Rubik',Arial,sans-serif;color:var(--ink);lett
 .sheet[data-kind=pet] .chip{order:1;min-height:44px}
 .size{width:100%;display:flex;align-items:center;gap:12px;font-size:15px;min-height:44px}
 .size input{flex:1;min-width:0;height:44px;accent-color:#ffc93c}
+.left{font-size:34px;line-height:1;vertical-align:-3px;display:inline-block;min-width:2ch;text-align:center}
 .dot{width:14px;height:14px;border-radius:50%;background:#e5484d;animation:pulse 1s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.25}}
 
