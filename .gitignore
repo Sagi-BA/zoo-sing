@@ -1,0 +1,7 @@
+.model/
+__pycache__/
+.venv/
+*.log
+
+*.tmp
+static/songs/

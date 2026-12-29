@@ -1,0 +1,11 @@
+[server]
+maxUploadSize = 30
+# The loops, fonts and listed songs in static/ are served as files.
+enableStaticServing = true
+[theme]
+base = "dark"
+primaryColor = "#69edc0"
+backgroundColor = "#080f13"
+secondaryBackgroundColor = "#182a2c"
+textColor = "#f0f3f7"
+

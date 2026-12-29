@@ -1,0 +1,323 @@
+import base64
+import hashlib
+import io
+import json
+import logging
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import streamlit as st
+from PIL import Image, ImageOps
+
+ROOT = Path(__file__).resolve().parent
+# Store the mutex across Streamlit reruns.
+@st.cache_resource
+def job_lock():
+    return threading.Lock()
+
+def run(cmd, cwd=None, timeout=600):
+    result = subprocess.run([str(x) for x in cmd], cwd=cwd, timeout=timeout, env=dict(os.environ, PYTHONUTF8="1"),
+                            capture_output=True, text=True, errors="replace")
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout)[-3500:])
+    return result
+
+st.set_page_config(page_title="Zoo Sing", page_icon="🐵", layout="wide", initial_sidebar_state="collapsed")
+# The site is Hebrew only; t() keeps the English wording next to it.
+he=True
+def t(a,b):
+    return a if he else b
+
+# The screen is one component that fills the window; the upload widgets work out of sight.
+st.markdown("""<style>
+header[data-testid=stHeader],footer,#MainMenu,[data-testid=stToolbar],[data-testid=stDecoration],[data-testid=stStatusWidget]{display:none!important}
+html,body,.stApp,[data-testid=stAppViewContainer]{background:#ffc93c!important;overflow:hidden}
+.stMainBlockContainer{padding:0!important;max-width:none!important}
+.st-key-pickers{position:fixed;left:-9999px;top:0;width:300px}
+.zoo-busy{position:fixed;inset:0;z-index:1100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;direction:rtl;
+ background:#1b1440f2;color:#fff;font:700 18px 'Zoo Rubik',Arial,sans-serif;text-align:center;padding:24px}
+.zoo-busy i{width:150px;height:150px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:30px;
+ background:radial-gradient(closest-side,#1b1440 82%,transparent 83% 100%),conic-gradient(#ffc93c calc(var(--p)*1%),#ffffff24 0)}
+</style>""",unsafe_allow_html=True)
+zoo=ROOT/'zoo'
+library=ROOT/'.model/library'
+static=ROOT/'static'     # served as app/static/ (see .streamlit/config.toml)
+UI=ROOT/'ui'
+# Name and grammatical gender of every built-in animal, in the order of the pictures in zoo/.
+ANIMALS=[('קוף','m'),('חתול','m'),('גולדן','m'),('ג׳ירפה','f'),('עצלן','m'),('פנדה אדומה','f'),('אלפקה','f'),('קואלה','f'),('לוטרה','f'),
+         ('אריה','m'),('דביבון','m'),('ארנב','m'),('קורגי','m'),('פנדה','f'),('פרה','f'),('שועל','m'),('חתול בריטי','m')]
+animals=[name for name,_ in ANIMALS]
+# Glasses and crown need marked eyes.
+EFFECTS=[('confetti','קונפטי',False),('lights','אורות במה',False),('glasses','משקפי שמש',True),('crown','כתר',True),
+         ('disco','דיסקו',False),('notes','תווים ולבבות',False),('equalizer','אקולייזר',False),('zoom','זום לפי הקצב',False)]
+def decode_audio(raw,recording):
+    # Bound decoding, including inputs that misreport container duration.
+    with tempfile.TemporaryDirectory(prefix='audio-') as tmp:
+        source_file=Path(tmp)/'input'
+        source_file.write_bytes(raw)
+        out=subprocess.run(['ffmpeg','-v','error','-protocol_whitelist','file,pipe','-format_whitelist','mp3,wav,mov,ogg,flac,aac,matroska,webm','-i',str(source_file),'-map','0:a:0','-t','10' if recording else '10.1','-ac','1','-ar','16000','-f','s16le','pipe:1'],capture_output=True,timeout=25)
+    if out.returncode or len(out.stdout)<8000:raise ValueError(t('לא נמצא שמע תקין.','No usable audio found.'))
+    if len(out.stdout)>320000:raise ValueError(t('הקובץ ארוך מדי. בחרו קטע של עד 10 שניות.','Select a file of 10 seconds or less.'))
+    import io,wave
+    buf=io.BytesIO()
+    with wave.open(buf,'wb') as w:
+        w.setparams((1,2,16000,0,'NONE',''));w.writeframes(out.stdout)
+    return buf.getvalue()
+
+PHOTO_TYPES=['jpg','jpeg','png','webp']
+AUDIO_TYPES=['mp3','wav','m4a','aac','ogg','flac','webm','opus','mpeg']
+def stamp():
+    return str(time.time_ns())
+
+def choose(**what):
+    """Asks the screen to switch to what has just arrived."""
+    st.session_state.select=dict(id=stamp(),**what)
+
+def fail(text,retry=False):
+    st.session_state.error=dict(id=stamp(),text=text,retry=retry)
+
+def add_audio(kind,raw,name):
+    try:
+        label=t('ההקלטה שלי','My recording') if kind=='mic' else name
+        st.session_state.setdefault('clips',{})[kind]=dict(data=decode_audio(raw,kind=='mic'),label=label,id=stamp())
+    except (ValueError,subprocess.TimeoutExpired) as err:
+        fail(str(err) if isinstance(err,ValueError) else t('לא נמצא שמע תקין.','No usable audio found.'))
+        return
+    choose(song=kind)
+
+def receive(widget):
+    """A file arrived: chosen, dropped on the screen, or just recorded."""
+    clip=st.session_state.get(f'{widget}_{st.session_state.get("uploads",0)}')
+    if not clip:return
+    st.session_state.uploads=st.session_state.get('uploads',0)+1     # fresh, empty widgets next time
+    ext=clip.name.rsplit('.',1)[-1].lower()
+    if widget=='voice':add_audio('mic',clip.getvalue(),clip.name)
+    elif ext in PHOTO_TYPES:
+        st.session_state.update(pet_raw=clip.getvalue(),pet_ready=None,pet_card=None,pet_scale=100,pet_point=None)
+    elif ext in AUDIO_TYPES:add_audio('file',clip.getvalue(),clip.name)
+    else:fail(t('אפשר להעלות תמונה או קובץ שמע.','Upload a picture or an audio file.'))
+
+def data_url(kind,raw):
+    return f'data:{kind};base64,'+base64.b64encode(raw).decode()
+
+def pet_photo():
+    """Finds the face once per uploaded photo."""
+    key=hashlib.sha256(st.session_state.pet_raw).hexdigest()
+    if st.session_state.get('detected_pet',(None,))[0]!=key:
+        try:
+            st.session_state.detected_pet=(key,detect(st.session_state.pet_raw))
+        except (OSError,ValueError,Image.DecompressionBombError):
+            st.session_state.pet_raw=None
+            fail(t('נסו תמונה אחרת או קטנה יותר.','Try a smaller or different photo.'))
+            return None
+    return key,st.session_state.detected_pet[1]
+
+def align_pet(point,scale):
+    """Crops the face around the marked mouth point."""
+    photo,(w,h),auto,dist,angle=st.session_state.detected_pet[1]
+    img=Image.open(io.BytesIO(photo))
+    # Normalize roll, eye separation and the selected mouth position.
+    side=int(min(max(w,h)*1.45,max(40,dist*2.65*100/scale)))
+    cx,cy=point[0]*w,point[1]*h
+    import cv2,numpy as np
+    mat=cv2.getRotationMatrix2D((cx,cy),angle,512/side)
+    mat[:,2]+=np.array([256,345])-np.array([cx,cy])
+    aligned=cv2.warpAffine(np.asarray(img),mat,(512,512),borderMode=cv2.BORDER_REFLECT_101)
+    result=io.BytesIO()
+    Image.fromarray(aligned).save(result,'JPEG',quality=97)
+    return result.getvalue()
+
+def pet_card(aligned,scale):
+    """The pet as the round window shows it, framed like the built-in animals."""
+    import cv2,numpy as np
+    from lite_render import SIZE,pet_face
+    from make_loops import SIDE,view_of,framed
+    picture=cv2.resize(cv2.imdecode(np.frombuffer(aligned,np.uint8),cv2.IMREAD_COLOR),(SIZE,SIZE),interpolation=cv2.INTER_CUBIC)
+    face=pet_face(scale)
+    matrix=view_of(face)
+    backdrop=cv2.GaussianBlur(cv2.resize(picture,(SIDE,SIDE)),(0,0),18).astype(np.float32)
+    jpeg=cv2.imencode('.jpg',framed(picture,matrix,backdrop))[1].tobytes()
+    point=lambda p:[float(v)/SIDE for v in matrix@np.array([p[0],p[1],1])]
+    return dict(name=t('החיה שלי','My pet'),female=True,own=True,poster=data_url('image/jpeg',jpeg),
+                mouth=point(face['mouth']),neck=point(face['neck']))
+
+# What the screen sends back.
+def on_pet():
+    value=st.session_state.sentence.pet
+    try:
+        point=[float(v) for v in value['point']]
+        scale=int(value['scale'])
+        if len(point)!=2 or not all(0<=v<=1 for v in point) or not 65<=scale<=155:return
+    except (KeyError,TypeError,ValueError):
+        return
+    if not st.session_state.get('pet_raw') or not pet_photo():return
+    aligned=align_pet(point,scale)
+    st.session_state.update(pet_point=point,pet_scale=scale,pet_ready=aligned,pet_card=pet_card(aligned,scale))
+    choose(animal=-1)
+
+def on_make():
+    st.session_state.making=st.session_state.sentence.make
+
+def on_again():
+    st.session_state.pop('result',None)
+
+def detect(raw):
+    with Image.open(io.BytesIO(raw)) as im:
+        if im.width*im.height>40_000_000:raise ValueError('Image too large')
+        im=ImageOps.exif_transpose(im).convert('RGB')
+        im.thumbnail((1400,1400))
+        buf=io.BytesIO()
+        im.save(buf,'JPEG',quality=95)
+    photo=buf.getvalue()
+    marks=[]
+    with tempfile.TemporaryDirectory(prefix='pet-') as tmp:
+        folder=Path(tmp)
+        (folder/'pet.jpg').write_bytes(photo)
+        try:
+            with job_lock():
+                run([sys.executable,ROOT/'pet_detect.py','pet.jpg'],cwd=folder,timeout=100)
+            marks=json.loads((folder/'pet.jpg.json').read_text())
+        except (OSError,RuntimeError,subprocess.TimeoutExpired):
+            st.warning(t('הזיהוי לא זמין. אפשר לסמן את הפה ידנית.','Detection unavailable. Mark the mouth manually.'))
+    if marks:
+        mid=lambda a,b:tuple((marks[a][k]+marks[b][k])/2 for k in (0,1))
+        left,right,mouth=mid(0,1),mid(2,3),mid(7,8)
+        dist=math.dist(left,right)
+        if dist>min(im.size)*.042 and left[0]<mouth[0]<right[0] and 0.18*dist<mouth[1]-(left[1]+right[1])/2<2*dist and 0<mouth[1]<im.height:
+            return photo,im.size,[mouth[0]/im.width,mouth[1]/im.height],dist,math.degrees(math.atan2(right[1]-left[1],right[0]-left[0]))
+    return photo,im.size,None,min(im.size)*.32,0
+
+ENGINE='lite-2'
+def create(idx,sound,pet,keep,effects,progress):
+    import cv2,numpy as np
+    from lite_render import FACES,pet_face,render
+    # A built-in animal singing a listed song is rendered once and kept; personal content never is.
+    saved=None
+    if keep and pet is None:
+        key=hashlib.sha256(repr((ENGINE,idx,effects)).encode()+sound).hexdigest()
+        saved=ROOT/'.model/video-cache'/f'{key}.mp4'
+        if saved.exists():return saved.read_bytes()
+    with tempfile.TemporaryDirectory(prefix='zoo-') as temp:
+        folder=Path(temp)
+        (folder/'sound').write_bytes(sound)
+        if pet is None:
+            image,face=cv2.imread(str(zoo/f'{idx}.jpg')),FACES[idx]
+        else:
+            image=cv2.imdecode(np.frombuffer(pet,np.uint8),cv2.IMREAD_COLOR)
+            face=pet_face(st.session_state.get('pet_scale',100))
+        render(image,face,folder/'sound',folder/'result.mp4',effects=effects,progress=progress,number=None if pet is not None else idx)
+        result=(folder/'result.mp4').read_bytes()
+    if saved:
+        saved.parent.mkdir(parents=True,exist_ok=True)
+        part=saved.with_suffix('.part')
+        part.write_bytes(result)
+        os.replace(part,saved)
+    return result
+
+def asset(path):
+    return f'app/static/{path.relative_to(static).as_posix()}?v={int(path.stat().st_mtime)}' if path.exists() else None
+
+def animal_data(number,name,gender):
+    folder=static/'loops'
+    info=folder/f'{number}.json'
+    return dict(json.loads(info.read_text()) if info.exists() else {},name=name,female=gender=='f',own=False,
+                poster=asset(folder/f'{number}.jpg'),thumb=asset(folder/f'{number}-thumb.jpg'),video=asset(folder/f'{number}.mp4'),
+                glasses=asset(folder/f'{number}-glasses.png'),crown=asset(folder/f'{number}-crown.png'))
+
+from music_library import scan,catalog
+rows=scan(library)
+tracks,failed=catalog(rows,he)
+@st.fragment(run_every=5)
+def watch_music():
+    if scan(library)!=rows or catalog(rows,he)[1]!=failed:
+        st.rerun()
+
+def listed(label,clip):
+    """A listed song, copied where the browser can fetch it. Personal audio never goes there."""
+    target=static/'songs'/clip.name
+    if not target.exists():
+        target.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(clip,target)
+    return dict(id=clip.stem,title=label.split(' – ',1)[-1],url=asset(target))
+
+songs=[listed(label,clip) for label,(clip,_) in tracks.items()]
+clips=st.session_state.setdefault('clips',{})
+making=st.session_state.pop('making',None)
+
+mark=None
+if st.session_state.get('pet_raw'):
+    found=pet_photo()
+    if found:
+        key,(photo,size,auto,dist,angle)=found
+        mark=dict(id=key,photo=data_url('image/jpeg',photo),point=st.session_state.get('pet_point') or auto,
+                  scale=st.session_state.get('pet_scale',100))
+result=st.session_state.get('result')
+
+screen=st.components.v2.component('zoo_sentence',html=(UI/'sentence.html').read_text('utf8'),
+                                  css=(UI/'sentence.css').read_text('utf8'),js=(UI/'sentence.js').read_text('utf8'))
+screen(key='sentence',on_pet_change=on_pet,on_make_change=on_make,on_again_change=on_again,data=dict(
+    animals=[animal_data(i,name,gender) for i,(name,gender) in enumerate(ANIMALS)],
+    songs=songs,
+    clips=[dict(id=kind,title=clip['label'],url=data_url('audio/wav',clip['data'])) for kind,clip in clips.items()],
+    effects=[dict(id=key,name=name,eyes=eyes) for key,name,eyes in EFFECTS],
+    pet=st.session_state.get('pet_card'),mark=mark,
+    select=st.session_state.get('select'),error=st.session_state.get('error'),result=result,
+    making=bool(making),
+    warning=t('לא ניתן לקרוא כרגע: ','Currently unavailable: ')+', '.join(failed) if failed else '',
+    share=dict(url=os.getenv('ZOO_PUBLIC_URL',''),text=t('גם לכם יש חיה ששרה?','Make your own singing animal')),
+    fonts=(static/'fonts/fonts.css').read_text('utf8').replace('BASE','app/static/fonts/'),
+    legal=t('הנפשה לפי הצליל והקצב · לשימוש אישי ומחקרי לא מסחרי','Sound-driven animation · Personal and non-commercial research use'),
+    privacy=t('השתמשו רק בתוכן שמותר לכם לשתף. הוא לא נשמר באתר.','Use content you may share. It is not kept on the site.')))
+
+# The screen opens these pickers itself, and hands them recordings and dropped files.
+with st.container(key='pickers'):
+    for widget,types in (('photo',PHOTO_TYPES),('audio',AUDIO_TYPES),('voice',AUDIO_TYPES),('drop',PHOTO_TYPES+AUDIO_TYPES)):
+        with st.container(key=f'pick_{widget}'):
+            st.file_uploader(widget,type=types,key=f'{widget}_{st.session_state.get("uploads",0)}',on_change=receive,args=(widget,))
+watch_music()
+
+if result and result['confetti']:
+    st.components.v2.component('zoo_party',html='<span></span>',js=(ROOT/'party.js').read_text('utf8'))(data=result['id'],key='party')
+
+def make(job):
+    """Checks what the screen asked for and renders it."""
+    idx=int(job['animal'])
+    if not -1<=idx<len(ANIMALS):raise ValueError('Unknown animal')
+    pet=st.session_state.get('pet_ready') if idx==-1 else None
+    if idx==-1 and not pet:raise ValueError('No pet photo')
+    keep=job['song'] not in clips
+    if keep:
+        clip=next(clip for _,(clip,_) in tracks.items() if clip.stem==job['song'])
+        sound=clip.read_bytes()
+    else:
+        sound=clips[job['song']]['data']
+    # Glasses and crown need marked eyes, which an uploaded photo does not have.
+    effects=tuple(sorted(key for key,_,eyes in EFFECTS if key in job['effects'] and not (eyes and idx==-1)))
+    stage=st.empty()
+    def show(done):
+        percent=int(done*100)
+        stage.markdown(f'<div class="zoo-busy" role="status"><i style="--p:{percent}">{percent}%</i>{t("החיה מתחממת לקראת ההופעה…","Warming up…")}</div>',unsafe_allow_html=True)
+    show(0)
+    video=create(idx,sound,pet,keep,effects,show)
+    show(1)
+    return dict(id=stamp(),video=base64.b64encode(video).decode(),confetti='confetti' in effects)
+
+if making:
+    st.session_state.pop('result',None)
+    lock=job_lock()
+    if lock.acquire(False):
+        try:
+            st.session_state.result=make(making)
+        except Exception:
+            logging.exception('render failed')
+            fail(t('היצירה נכשלה. בדקו שהקטע מכיל שמע ונסו שוב.','Could not render. Check the audio and try again.'),retry=True)
+        finally:lock.release()
+    else:fail(t('המנוע עסוק, נסו שוב בעוד רגע.','Engine busy. Try again shortly.'),retry=True)
+    st.rerun()
